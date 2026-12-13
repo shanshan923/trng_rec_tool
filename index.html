@@ -85,11 +85,51 @@ body {
 }
 .info-input:focus { border-bottom-color: #007aff; }
 .info-input[readonly] { color: #86868b; }
-/* 日期输入：用系统原生选择器，手机上点一下就能选日期 */
-input[type="date"].info-input {
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
+/* 日期：显示文本由页面控制（固定 2026/12/13 格式），点击区域唤起系统日历 */
+.field-picker {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 6px 0;
+  border-bottom: 1px solid #e5e5ea;
+  cursor: pointer;
 }
+.field-text {
+  font-size: 16px;
+  color: #1d1d1f;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.field-text.empty { color: #b9b9c0; letter-spacing: normal; }
+.field-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #b0b0b8;
+}
+.field-native {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+}
+.field-native::-webkit-date-and-time-value { text-align: left; }
 
 /* 部位选择 */
 .section-title {
@@ -426,7 +466,13 @@ input[type="date"].info-input {
     </div>
     <div class="info-row">
       <span class="info-label">上课时间</span>
-      <input class="info-input" id="classDate" type="date">
+      <div class="field-picker" id="dateField">
+        <span class="field-text" id="dateText">—</span>
+        <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3 10h18"/>
+        </svg>
+        <input class="field-native" id="classDate" type="date">
+      </div>
     </div>
     <div class="info-row">
       <span class="info-label">剩余课程</span>
@@ -575,6 +621,24 @@ function formatDateAny(v) {
   return iso ? isoToCN(iso) : (v || '');
 }
 
+// 日期显示：始终按 2026/12/13 输出，不受各系统原生控件格式影响
+function renderDateText() {
+  const input = document.getElementById('classDate');
+  const el = document.getElementById('dateText');
+  if (!input || !el) return;
+  const txt = isoToCN(input.value);
+  el.textContent = txt || '选择日期';
+  el.classList.toggle('empty', !txt);
+}
+
+function openNativePicker(input) {
+  if (!input) return;
+  try {
+    if (typeof input.showPicker === 'function') { input.showPicker(); return; }
+  } catch (e) {}
+  try { input.focus(); input.click(); } catch (e) {}
+}
+
 // ===== 勾选顺序维护 =====
 function selectExercise(exId) {
   if (!selectedExercises.has(exId)) {
@@ -614,13 +678,30 @@ document.querySelectorAll('.tab').forEach(tab => {
 function initRecordPage() {
   document.getElementById('classDate').value = getToday();
   renderPartGrid();
+  renderDateText();
 
   // 学员姓名、剩余课程、上课时间输入时，汇总实时刷新
   document.getElementById('studentName').addEventListener('input', updateSummary);
   document.getElementById('remainingClasses').addEventListener('input', updateSummary);
+
   const dateInput = document.getElementById('classDate');
-  dateInput.addEventListener('change', updateSummary);
-  dateInput.addEventListener('input', updateSummary);
+  const dateField = document.getElementById('dateField');
+  dateInput.addEventListener('change', () => { renderDateText(); updateSummary(); });
+  dateInput.addEventListener('input', () => { renderDateText(); updateSummary(); });
+
+  // 手机上直接点透明输入层唤起系统日历；电脑端点整行也能弹出选择器
+  const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  dateField.addEventListener('click', (e) => {
+    if (e.target === dateInput) return;
+    openNativePicker(dateInput);
+  });
+  if (!isTouch) {
+    dateInput.addEventListener('focus', () => {
+      if (typeof dateInput.showPicker === 'function') {
+        try { dateInput.showPicker(); } catch (e) {}
+      }
+    });
+  }
 }
 
 function renderPartGrid() {
@@ -951,6 +1032,7 @@ function renderHistory() {
 function loadRecordIntoEditor(item) {
   document.getElementById('studentName').value = item.student || '';
   document.getElementById('classDate').value = cnToIso(item.date) || getToday();
+  renderDateText();
   document.getElementById('remainingClasses').value = item.remaining || '';
   selectedParts = new Set();
   selectedExercises = new Set();
