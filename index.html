@@ -74,6 +74,7 @@ body {
 }
 .info-input {
   flex: 1;
+  min-width: 0;
   border: none;
   border-bottom: 1px solid #e5e5ea;
   padding: 6px 0;
@@ -84,6 +85,11 @@ body {
 }
 .info-input:focus { border-bottom-color: #007aff; }
 .info-input[readonly] { color: #86868b; }
+/* 日期输入：用系统原生选择器，手机上点一下就能选日期 */
+input[type="date"].info-input {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
 
 /* 部位选择 */
 .section-title {
@@ -351,6 +357,8 @@ body {
   opacity: 0;
   transition: opacity 0.3s;
   pointer-events: none;
+  max-width: 86%;
+  text-align: center;
 }
 .toast.show { opacity: 1; }
 
@@ -418,7 +426,7 @@ body {
     </div>
     <div class="info-row">
       <span class="info-label">上课时间</span>
-      <input class="info-input" id="classDate" readonly>
+      <input class="info-input" id="classDate" type="date">
     </div>
     <div class="info-row">
       <span class="info-label">剩余课程</span>
@@ -500,6 +508,8 @@ const defaultTemplate = [
 let templateData = loadTemplate();
 let selectedParts = new Set();
 let selectedExercises = new Set();
+// 勾选顺序：训练记录表严格按这个数组的顺序生成
+let checkOrder = [];
 // 全局存储每个动作填写的重量/次数/组数，勾选取消、切换页面都不会丢失
 let exerciseValueStore = {};
 
@@ -533,13 +543,58 @@ function showToast(msg) {
   setTimeout(() => t.classList.remove('show'), 1800);
 }
 
-function getToday() {
-  const d = new Date();
-  return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`;
-}
-
 function genId() {
   return 'id_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+}
+
+// ===== 日期工具 =====
+// 日期输入框统一用 YYYY-MM-DD，汇总 / 历史记录里显示成 2026/9/23 这种好读的形式
+function getToday() {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
+function cnToIso(v) {
+  if (!v) return '';
+  const m = String(v).match(/(\d{4})\D+(\d{1,2})\D+(\d{1,2})/);
+  if (!m) return '';
+  return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+}
+
+function isoToCN(v) {
+  if (!v) return '';
+  const p = String(v).split('-');
+  if (p.length !== 3) return v;
+  return `${p[0]}/${parseInt(p[1], 10)}/${parseInt(p[2], 10)}`;
+}
+
+function formatDateAny(v) {
+  const iso = cnToIso(v);
+  return iso ? isoToCN(iso) : (v || '');
+}
+
+// ===== 勾选顺序维护 =====
+function selectExercise(exId) {
+  if (!selectedExercises.has(exId)) {
+    selectedExercises.add(exId);
+    checkOrder.push(exId);
+  }
+}
+
+function unselectExercise(exId) {
+  selectedExercises.delete(exId);
+  const i = checkOrder.indexOf(exId);
+  if (i !== -1) checkOrder.splice(i, 1);
+}
+
+function findExerciseById(exId) {
+  for (const part of templateData) {
+    const ex = part.exercises.find(e => e.id === exId);
+    if (ex) return { part: part, ex: ex };
+  }
+  return null;
 }
 
 // ===== 标签切换 =====
@@ -560,9 +615,12 @@ function initRecordPage() {
   document.getElementById('classDate').value = getToday();
   renderPartGrid();
 
-  // 学员姓名、剩余课程输入时，汇总实时刷新
+  // 学员姓名、剩余课程、上课时间输入时，汇总实时刷新
   document.getElementById('studentName').addEventListener('input', updateSummary);
   document.getElementById('remainingClasses').addEventListener('input', updateSummary);
+  const dateInput = document.getElementById('classDate');
+  dateInput.addEventListener('change', updateSummary);
+  dateInput.addEventListener('input', updateSummary);
 }
 
 function renderPartGrid() {
@@ -576,7 +634,7 @@ function renderPartGrid() {
       if (selectedParts.has(part.id)) {
         selectedParts.delete(part.id);
         // 取消该部位所有动作
-        part.exercises.forEach(ex => selectedExercises.delete(ex.id));
+        part.exercises.forEach(ex => unselectExercise(ex.id));
       } else {
         selectedParts.add(part.id);
       }
@@ -617,9 +675,9 @@ function renderExerciseList() {
       `;
       item.onclick = () => {
         if (selectedExercises.has(ex.id)) {
-          selectedExercises.delete(ex.id);
+          unselectExercise(ex.id);
         } else {
-          selectedExercises.add(ex.id);
+          selectExercise(ex.id);
         }
         renderExerciseList();
         renderRecordTable();
@@ -636,9 +694,9 @@ function toggleAllPart(partId) {
   if (!part) return;
   const allSelected = part.exercises.every(ex => selectedExercises.has(ex.id));
   if (allSelected) {
-    part.exercises.forEach(ex => selectedExercises.delete(ex.id));
+    part.exercises.forEach(ex => unselectExercise(ex.id));
   } else {
-    part.exercises.forEach(ex => selectedExercises.add(ex.id));
+    part.exercises.forEach(ex => selectExercise(ex.id));
   }
   renderExerciseList();
   renderRecordTable();
@@ -647,7 +705,7 @@ function toggleAllPart(partId) {
 
 function renderRecordTable() {
   const wrap = document.getElementById('recordTableWrap');
-  if (selectedExercises.size === 0) {
+  if (checkOrder.length === 0) {
     wrap.innerHTML = '<div class="empty-state">勾选动作后自动生成记录表格</div>';
     return;
   }
@@ -670,22 +728,23 @@ function renderRecordTable() {
     </thead>
     <tbody>
   `;
-  templateData.forEach(part => {
-    if (!selectedParts.has(part.id)) return;
-    const selectedExs = part.exercises.filter(ex => selectedExercises.has(ex.id));
-    if (selectedExs.length === 0) return;
-    selectedExs.forEach((ex, idx) => {
-      // 读取已保存的数据，没有则初始化为空
-      if (!exerciseValueStore[ex.id]) exerciseValueStore[ex.id] = { weight: '', reps: '', sets: '' };
-      const saved = exerciseValueStore[ex.id];
-      html += `<tr>
-        <td class="part-cell">${idx === 0 ? part.name : ''}</td>
-        <td>${ex.name}</td>
-        <td><input type="number" data-exid="${ex.id}" data-field="weight" value="${saved.weight}" placeholder="0" oninput="handleInputChange('${ex.id}', 'weight', this.value)"></td>
-        <td><input type="number" data-exid="${ex.id}" data-field="reps" value="${saved.reps}" placeholder="0" oninput="handleInputChange('${ex.id}', 'reps', this.value)"></td>
-        <td><input type="number" data-exid="${ex.id}" data-field="sets" value="${saved.sets}" placeholder="0" oninput="handleInputChange('${ex.id}', 'sets', this.value)"></td>
-      </tr>`;
-    });
+  // 严格按勾选顺序生成行，部位只在发生变化时显示
+  let lastPartId = null;
+  checkOrder.forEach(exId => {
+    const found = findExerciseById(exId);
+    if (!found) return;
+    const part = found.part;
+    const ex = found.ex;
+    if (!exerciseValueStore[ex.id]) exerciseValueStore[ex.id] = { weight: '', reps: '', sets: '' };
+    const saved = exerciseValueStore[ex.id];
+    html += `<tr>
+      <td class="part-cell">${lastPartId === part.id ? '' : part.name}</td>
+      <td>${ex.name}</td>
+      <td><input type="number" data-exid="${ex.id}" data-field="weight" value="${saved.weight}" placeholder="0" oninput="handleInputChange('${ex.id}', 'weight', this.value)"></td>
+      <td><input type="number" data-exid="${ex.id}" data-field="reps" value="${saved.reps}" placeholder="0" oninput="handleInputChange('${ex.id}', 'reps', this.value)"></td>
+      <td><input type="number" data-exid="${ex.id}" data-field="sets" value="${saved.sets}" placeholder="0" oninput="handleInputChange('${ex.id}', 'sets', this.value)"></td>
+    </tr>`;
+    lastPartId = part.id;
   });
   html += '</tbody></table>';
   wrap.innerHTML = html;
@@ -700,31 +759,30 @@ function handleInputChange(exId, field, val) {
 
 function updateSummary() {
   const student = document.getElementById('studentName').value || '学员';
-  const date = document.getElementById('classDate').value;
+  const date = isoToCN(document.getElementById('classDate').value);
   const remaining = document.getElementById('remainingClasses').value || '0';
-  
-  let summary = `${student}，${date}，剩余课程：${remaining}节`;
-  
-  templateData.forEach(part => {
-    if (!selectedParts.has(part.id)) return;
-    const selectedExs = part.exercises.filter(ex => selectedExercises.has(ex.id));
-    if (selectedExs.length === 0) return;
-    
-    // 每个动作单独一行展示
-    summary += `\n${part.name}：`;
-    selectedExs.forEach(ex => {
-      const d = exerciseValueStore[ex.id] || { weight: '', reps: '', sets: '' };
-      const weight = d.weight;
-      const reps = d.reps;
-      const sets = d.sets;
-      let str = ex.name;
-      if (weight) str += `${weight}kg`;
-      if (reps) str += `*${reps}`;
-      if (sets) str += `*${sets}`;
-      summary += `\n  ${str}`;
-    });
+
+  let summary = student + (date ? `，${date}` : '') + `，剩余课程：${remaining}节`;
+
+  // 与训练记录表保持同一顺序：按勾选顺序，部位变化时换部位标题，每个动作单独一行
+  let lastPartId = null;
+  checkOrder.forEach(exId => {
+    const found = findExerciseById(exId);
+    if (!found) return;
+    const part = found.part;
+    const ex = found.ex;
+    if (part.id !== lastPartId) {
+      summary += `\n${part.name}：`;
+      lastPartId = part.id;
+    }
+    const d = exerciseValueStore[ex.id] || { weight: '', reps: '', sets: '' };
+    let str = ex.name;
+    if (d.weight) str += `${d.weight}kg`;
+    if (d.reps) str += `*${d.reps}`;
+    if (d.sets) str += `*${d.sets}`;
+    summary += `\n  ${str}`;
   });
-  
+
   document.getElementById('summaryContent').textContent = summary;
 }
 
@@ -759,11 +817,12 @@ function saveRecord() {
   history.unshift({
     id: genId(),
     student: student,
-    date: document.getElementById('classDate').value,
+    date: isoToCN(document.getElementById('classDate').value),
     remaining: document.getElementById('remainingClasses').value,
     summary: summary,
     parts: Array.from(selectedParts),
-    exercises: Array.from(selectedExercises),
+    exercises: checkOrder.slice(),
+    order: checkOrder.slice(),
     exerciseValueStore: JSON.parse(JSON.stringify(exerciseValueStore)),
     createdAt: Date.now()
   });
@@ -814,6 +873,13 @@ function addPart() {
 
 function deletePart(partId) {
   if (!confirm('确定删除该部位及其所有动作？')) return;
+  const part = templateData.find(p => p.id === partId);
+  if (part) {
+    part.exercises.forEach(ex => {
+      unselectExercise(ex.id);
+      delete exerciseValueStore[ex.id];
+    });
+  }
   templateData = templateData.filter(p => p.id !== partId);
   selectedParts.delete(partId);
   saveTemplate();
@@ -844,7 +910,7 @@ function deleteExercise(partId, exId) {
   const part = templateData.find(p => p.id === partId);
   if (!part) return;
   part.exercises = part.exercises.filter(ex => ex.id !== exId);
-  selectedExercises.delete(exId);
+  unselectExercise(exId);
   // 删除动作同时清理该动作的填写数据
   delete exerciseValueStore[exId];
   saveTemplate();
@@ -869,27 +935,48 @@ function renderHistory() {
     div.innerHTML = `
       <div class="history-header">
         <span class="history-student">${item.student}</span>
-        <span class="history-date">${item.date}</span>
+        <span class="history-date">${formatDateAny(item.date)}</span>
       </div>
       <div class="history-preview">${item.summary.substring(0, 80)}${item.summary.length > 80 ? '...' : ''}</div>
     `;
     div.onclick = () => {
-      if (confirm('载入这条记录？')) {
-        document.getElementById('studentName').value = item.student;
-        document.getElementById('classDate').value = item.date;
-        document.getElementById('remainingClasses').value = item.remaining;
-        selectedParts = new Set(item.parts);
-        selectedExercises = new Set(item.exercises);
-        exerciseValueStore = item.exerciseValueStore || {};
-        renderPartGrid();
-        renderExerciseList();
-        renderRecordTable();
-        updateSummary();
-        showToast('已载入记录');
+      if (confirm('载入这条记录？当前未保存的勾选会被覆盖。')) {
+        loadRecordIntoEditor(item);
       }
     };
     list.appendChild(div);
   });
+}
+
+function loadRecordIntoEditor(item) {
+  document.getElementById('studentName').value = item.student || '';
+  document.getElementById('classDate').value = cnToIso(item.date) || getToday();
+  document.getElementById('remainingClasses').value = item.remaining || '';
+  selectedParts = new Set();
+  selectedExercises = new Set();
+  checkOrder = [];
+  exerciseValueStore = item.exerciseValueStore || {};
+
+  // 先恢复当时勾选过的部位（即使该部位下没勾动作也保留）
+  (item.parts || []).forEach(pid => {
+    if (templateData.some(p => p.id === pid)) selectedParts.add(pid);
+  });
+
+  // 按保存时的勾选顺序恢复动作
+  const savedOrder = (item.order && item.order.length) ? item.order : (item.exercises || []);
+  savedOrder.forEach(id => {
+    const found = findExerciseById(id);
+    if (!found) return;
+    selectExercise(id);
+    selectedParts.add(found.part.id);
+  });
+
+  renderPartGrid();
+  renderExerciseList();
+  renderRecordTable();
+  updateSummary();
+  document.querySelector('.tab[data-page="record"]').click();
+  showToast('已载入记录，上课时间可直接修改');
 }
 
 // ===== 初始化 =====
